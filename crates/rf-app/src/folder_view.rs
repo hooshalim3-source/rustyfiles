@@ -1663,6 +1663,8 @@ pub struct FolderView {
     list_fit: Option<(u64, f32)>,
     /// Index into GRID_SIZES.
     grid_size: u8,
+    /// How many of the small steps toward the next of GRID_SIZES the tiles are past `grid_size` (see `GRID_FINE`).
+    grid_fine: u8,
     /// The height of one line of a tile's name as drawn last (`tile_name_line`): it grows with the text size, and the tiles with it.
     name_line: f32,
     /// Index into ROW_SIZES (Details row height), the "Size" slider in Details.
@@ -2228,6 +2230,7 @@ impl FolderView {
             list_tile_w: LIST_WIDTHS[1],
             list_fit: None,
             grid_size: DEFAULT_GRID_SIZE,
+            grid_fine: 0,
             name_line: TILE_NAME_LINE,
             row_size: DEFAULT_ROW_SIZE,
             col_drag: None,
@@ -4993,6 +4996,7 @@ impl FolderView {
             files_first: self.sort.files_first,
             row_size: self.row_size,
             grid_size: self.grid_size,
+            grid_fine: self.grid_fine,
             group: self.group.index(),
             then: self.sort_then,
             // a property sort or group the folder was opened with is restored once the listing
@@ -5047,12 +5051,15 @@ impl FolderView {
                 self.row_size = row;
             }
             if before.1 != now.1 {
-                self.grid_size = grid;
+                (self.grid_size, self.grid_fine) = (grid, 0);
             }
             let key = std::path::Path::new(SHARED_LAYOUT);
             let mut shared = crate::layouts::get(key, cx).unwrap_or_else(|| self.layout_now());
             let sizes = shared_sizes_after((shared.row_size, shared.grid_size), before, (row, grid));
             if sizes != (shared.row_size, shared.grid_size) {
+                if sizes.1 != shared.grid_size {
+                    shared.grid_fine = 0;
+                }
                 (shared.row_size, shared.grid_size) = sizes;
                 crate::layouts::set(key, shared, cx);
             }
@@ -5063,7 +5070,7 @@ impl FolderView {
             return;
         }
         self.row_size = row;
-        self.grid_size = grid;
+        (self.grid_size, self.grid_fine) = (grid, 0);
     }
 
     /// Settings › Folders first was flipped: this folder takes the new order now and every
@@ -5165,7 +5172,7 @@ impl FolderView {
                     // nothing shared yet: the default sizes of Settings, as without sharing (issue 878)
                     None => {
                         self.row_size = s.default_row_size.min(ROW_SIZES.len() as u8 - 1);
-                        self.grid_size = s.default_grid_size.min(GRID_SIZES.len() as u8 - 1);
+                        (self.grid_size, self.grid_fine) = (s.default_grid_size.min(GRID_SIZES.len() as u8 - 1), 0);
                     }
                 }
             } else {
@@ -5220,7 +5227,7 @@ impl FolderView {
         self.sort_then = if l.sort.needs_ranks() { SortThen::NONE } else { l.then };
         self.sorted_cache = None;
         self.row_size = l.row_size.min(ROW_SIZES.len() as u8 - 1);
-        self.grid_size = l.grid_size.min(GRID_SIZES.len() as u8 - 1);
+        (self.grid_size, self.grid_fine) = grid_step_kept(l.grid_size, l.grid_fine);
         self.group = GroupBy::from_index(l.group);
         self.photo_group = false;
         self.photo_group_off = l.photo_group_off;
@@ -5269,6 +5276,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                         files_first: !s.folders_first && s.files_first,
                         row_size: s.default_row_size.min(ROW_SIZES.len() as u8 - 1),
                         grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
+                        grid_fine: 0,
                         group: if grid { crate::settings_view::group_ix(&s.default_group) as u8 } else { 3 },
                         then: if grid { SortThen::from_list(s.default_sort, &s.default_sort_then) } else { SortThen::NONE },
                         sort_property: None,
@@ -5293,6 +5301,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                     files_first: !s.folders_first && s.files_first,
                     row_size: s.default_row_size.min(ROW_SIZES.len() as u8 - 1),
                     grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
+                    grid_fine: 0,
                     group: crate::settings_view::group_ix(&s.default_group) as u8,
                     then: SortThen::from_list(s.default_sort, &s.default_sort_then),
                     sort_property: None,
@@ -5365,7 +5374,7 @@ impl FolderView {
 
     /// The row height Photos aims for, from the Size slider: 1.4 times the Grid's tile width at that size (124 px tiles: 174 px rows).
     fn photo_target_h(&self) -> f32 {
-        (GRID_SIZES[self.grid_size as usize].0 * 1.4).round()
+        (self.grid_dims().0 * 1.4).round()
     }
 
     /// The Photos layout for the width the list has now, made again when what it comes from changed (the listing, the width, the size,
@@ -5816,9 +5825,14 @@ impl FolderView {
         cx.notify();
     }
 
+    /// The tile width, row height and thumbnail pixels of the size shown.
+    fn grid_dims(&self) -> (f32, f32, u32) {
+        grid_dims(self.grid_size, self.grid_fine)
+    }
+
     fn grid_tile_w(&self) -> Pixels {
         match self.grid_style {
-            GridStyle::Tiles => px(GRID_SIZES[self.grid_size as usize].0),
+            GridStyle::Tiles => px(self.grid_dims().0),
             GridStyle::Cards => px(300.),
             GridStyle::List => px(self.list_tile_w),
             // (what is not a picture is drawn as the Grid's smallest tile)
@@ -5830,7 +5844,7 @@ impl FolderView {
             GridStyle::Photos => px(photos::OTHER_PITCH),
             // (the size line under the name, when it is on, is one more line of the name's height: issue 841)
             GridStyle::Tiles => px(tile_row_h(
-                GRID_SIZES[self.grid_size as usize].1 - if crate::settings::compact_items() { COMPACT_TILE_SAVE } else { 0. },
+                self.grid_dims().1 - if crate::settings::compact_items() { COMPACT_TILE_SAVE } else { 0. },
                 extra_name_lines() + usize::from(crate::settings::tile_size_line()),
                 self.name_line,
             )),
@@ -5841,7 +5855,7 @@ impl FolderView {
     }
     fn grid_thumb_px(&self) -> u32 {
         match self.grid_style {
-            GridStyle::Tiles => GRID_SIZES[self.grid_size as usize].2,
+            GridStyle::Tiles => self.grid_dims().2,
             GridStyle::Cards => 96,
             GridStyle::List => 32,
             // (a picture's own thumbnail is asked for at its row's size, `photo_cell`; this is for the tiles of the others)
@@ -5913,6 +5927,10 @@ impl FolderView {
 
     /// One size of the layout shown bigger (`delta` > 0) or smaller, where it has sizes.
     fn step_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.view_mode == ViewMode::Grid && matches!(self.grid_style, GridStyle::Tiles | GridStyle::Photos) {
+            self.step_grid(delta, cx);
+            return;
+        }
         let Some(now) = self.layout_size() else { return };
         let max = match (self.view_mode, self.grid_style) {
             (ViewMode::Details, _) => ROW_SIZES.len(),
@@ -5928,7 +5946,7 @@ impl FolderView {
     pub fn set_layout_size(&mut self, n: u8, cx: &mut Context<Self>) {
         match (self.view_mode, self.grid_style) {
             (ViewMode::Details, _) => self.row_size = n.min(ROW_SIZES.len() as u8 - 1),
-            (ViewMode::Grid, GridStyle::Tiles | GridStyle::Photos) => self.grid_size = n.min(GRID_SIZES.len() as u8 - 1),
+            (ViewMode::Grid, GridStyle::Tiles | GridStyle::Photos) => (self.grid_size, self.grid_fine) = (n.min(GRID_SIZES.len() as u8 - 1), 0),
             (ViewMode::Grid, GridStyle::List) => {
                 // (one width for every folder, as the List had: kept in Settings, not with the folder's layout)
                 let n = n.min(LIST_WIDTHS.len() as u8);
@@ -5943,6 +5961,27 @@ impl FolderView {
         cx.notify();
     }
 
+    /// The tiles one small step bigger (`delta` > 0) or smaller; the first row on screen keeps its items there.
+    fn step_grid(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let next = grid_step(self.grid_size, self.grid_fine, delta);
+        if next == (self.grid_size, self.grid_fine) {
+            return;
+        }
+        let plain = self.grid_style == GridStyle::Tiles && !self.grid_grouped();
+        let first = {
+            let y = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
+            (y / f32::from(self.grid_row_h())).max(0.) as usize * self.grid_cols.max(1)
+        };
+        (self.grid_size, self.grid_fine) = next;
+        if plain && first > 0 {
+            // (as the grid counts its columns when it is drawn)
+            let cols = (((self.content_width - px(12.)) / (self.grid_tile_w() + GRID_GAP)).floor() as usize).max(1);
+            self.scroll.scroll_to_item_strict(first / cols, ScrollStrategy::Top);
+        }
+        self.remember_layout(cx);
+        cx.notify();
+    }
+
     /// One size step bigger (`delta` > 0) or smaller, as Explorer's Ctrl+wheel goes: Details, List, then the grid from its smallest
     /// size up, and back down the same way. (The List step was missing until 1.0.7: from the smallest grid it went straight to
     /// Details.)
@@ -5950,12 +5989,7 @@ impl FolderView {
         let list = self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::List;
         if self.photos() {
             // (Photos has the sizes of the Grid's tiles and stays Photos while they change)
-            let n = (self.grid_size as i32 + delta).clamp(0, GRID_SIZES.len() as i32 - 1) as u8;
-            if n != self.grid_size {
-                self.grid_size = n;
-                self.remember_layout(cx);
-                cx.notify();
-            }
+            self.step_grid(delta, cx);
             return;
         }
         if self.view_mode != ViewMode::Grid || self.grid_style != GridStyle::Tiles {
@@ -5963,7 +5997,7 @@ impl FolderView {
                 if self.view_mode == ViewMode::Details {
                     self.set_layout(ViewMode::Grid, GridStyle::List, cx);
                 } else {
-                    self.grid_size = 0;
+                    (self.grid_size, self.grid_fine) = (0, 0);
                     self.set_view_mode(ViewMode::Grid, cx);
                 }
             } else if list {
@@ -5971,16 +6005,11 @@ impl FolderView {
             }
             return;
         }
-        if delta < 0 && self.grid_size == 0 {
+        if delta < 0 && (self.grid_size, self.grid_fine) == (0, 0) {
             self.set_layout(ViewMode::Grid, GridStyle::List, cx);
             return;
         }
-        let n = (self.grid_size as i32 + delta).clamp(0, GRID_SIZES.len() as i32 - 1) as u8;
-        if n != self.grid_size {
-            self.grid_size = n;
-            self.remember_layout(cx);
-            cx.notify();
-        }
+        self.step_grid(delta, cx);
     }
 
     fn row_step(&self) -> isize {
@@ -6308,7 +6337,7 @@ impl FolderView {
         let p = Palette::for_window(window);
         let hover_select = cx.global::<crate::settings::Settings>().select_on_hover;
         let scale = window.scale_factor();
-        let step = GRID_SIZES[self.grid_size as usize].2;
+        let step = self.grid_dims().2;
         let unit = px(photos::UNIT);
         let mut out = Vec::with_capacity(range.len());
         let mut drawn = None;
@@ -12393,6 +12422,31 @@ mod tile_tests {
     }
 
     #[test]
+    fn a_wheel_notch_changes_the_tiles_a_little_and_back_again() {
+        use super::{GRID_SIZES, grid_dims, grid_step};
+        let mut all = vec![(0u8, 0u8)];
+        loop {
+            let at = *all.last().unwrap();
+            let next = grid_step(at.0, at.1, 1);
+            if next == at {
+                break;
+            }
+            assert_eq!(grid_step(next.0, next.1, -1), at, "the way back is the way there");
+            all.push(next);
+        }
+        assert_eq!(all.last(), Some(&(GRID_SIZES.len() as u8 - 1, 0)));
+        let w: Vec<f32> = all.iter().map(|&(s, f)| grid_dims(s, f).0).collect();
+        for p in w.windows(2) {
+            assert!(p[1] / p[0] > 1.07 && p[1] / p[0] < 1.13, "{p:?}");
+        }
+        // whatever the list's width, no step passes over a number of tiles in a row, up to eight
+        for avail in 380..3800 {
+            let cols: Vec<i32> = w.iter().map(|w| ((avail as f32 / (w + 4.)).floor() as i32).max(1)).collect();
+            assert!(cols.windows(2).all(|c| c[0] > 8 || c[0] - c[1] <= 1), "{avail}: {cols:?}");
+        }
+    }
+
+    #[test]
     fn a_tile_has_room_for_two_whole_lines_of_its_name_at_every_size() {
         use super::{GRID_SIZES, TILE_NAME_LINE, tile_name_room};
         for size in 0..GRID_SIZES.len() {
@@ -13071,6 +13125,50 @@ const LIST_WIDTHS: [f32; 4] = [180., 240., 320., 420.];
 /// Grid sizes (Ctrl+= / Ctrl+-): tile width, row height, thumbnail pixels. A row is high enough for the picture and two whole lines
 /// of the name (see `tile_name_room`).
 pub(crate) const GRID_SIZES: [(f32, f32, u32); 8] = [(76., 102., 64), (92., 114., 80), (124., 150., 128), (172., 204., 192), (236., 276., 272), (412., 456., 512), (604., 648., 768), (796., 848., 1024)];
+/// The small steps from each of [`GRID_SIZES`] to the next, itself included: 8 to 12 % each. Ctrl+wheel went from 236 px tiles straight
+/// to 412 (75 %), so five tiles in a row became two. The eight sizes stay what the Size slider, Settings and the layouts file count in.
+const GRID_FINE: [u8; GRID_SIZES.len()] = [2, 3, 3, 3, 5, 4, 3, 1];
+
+/// A tile's width, row height and thumbnail pixels, `fine` small steps past size `size`. All three move by one share, so the room
+/// for the name under the picture stays between that of the two sizes.
+fn grid_dims(size: u8, fine: u8) -> (f32, f32, u32) {
+    let (size, fine) = grid_step_kept(size, fine);
+    let a = GRID_SIZES[size as usize];
+    if fine == 0 {
+        return a;
+    }
+    let b = GRID_SIZES[size as usize + 1];
+    // (equal shares of growth, not of pixels: every step looks as large as the one before)
+    let share = ((b.0 / a.0).powf(fine as f32 / GRID_FINE[size as usize] as f32) - 1.) * a.0 / (b.0 - a.0);
+    let at = |x: f32, y: f32| (x + (y - x) * share).round();
+    (at(a.0, b.0), at(a.1, b.1), at(a.2 as f32, b.2 as f32) as u32)
+}
+
+/// A size read from a file, held to the steps there are.
+fn grid_step_kept(size: u8, fine: u8) -> (u8, u8) {
+    let size = size.min(GRID_SIZES.len() as u8 - 1);
+    (size, fine.min(GRID_FINE[size as usize] - 1))
+}
+
+/// `delta` small steps from one size to another, stopping at both ends.
+fn grid_step(size: u8, fine: u8, delta: i32) -> (u8, u8) {
+    let (mut size, mut fine) = grid_step_kept(size, fine);
+    for _ in 0..delta.unsigned_abs() {
+        if delta > 0 {
+            if fine + 1 < GRID_FINE[size as usize] {
+                fine += 1;
+            } else if (size as usize) + 1 < GRID_SIZES.len() {
+                (size, fine) = (size + 1, 0);
+            }
+        } else if fine > 0 {
+            fine -= 1;
+        } else if size > 0 {
+            size -= 1;
+            fine = GRID_FINE[size as usize] - 1;
+        }
+    }
+    (size, fine)
+}
 /// The height of one line of a tile's name. It is set on the label instead of left to the toolkit's default (1.618 of the text size,
 /// 19.4 px): two such lines were higher than the room under the picture, and the second one was cut in half at the tile's edge
 /// with "Compact items" on (a Discord report).

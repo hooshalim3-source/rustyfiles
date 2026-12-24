@@ -28,6 +28,8 @@ pub struct FolderLayout {
     pub row_size: u8,
     #[serde(default = "default_grid")]
     pub grid_size: u8,
+    /// Small steps past `grid_size` (`folder_view::GRID_FINE`); an older build does not know them and shows `grid_size`.
+    pub grid_fine: u8,
     /// 0 none, 1 name, 2 type, 3 modified, 4 size
     pub group: u8,
     /// The keys after `sort` when the list is sorted by several columns (Shift+click on headers).
@@ -54,6 +56,8 @@ struct FolderLayoutFile {
     row_size: u8,
     #[serde(default = "default_grid")]
     grid_size: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    grid_fine: u8,
     group: u8,
     /// The keys after `sort` (Details sorted by several columns). An older build does not know
     /// the field and sorts by the first key alone; a file without it reads as no further keys.
@@ -79,6 +83,7 @@ impl From<FolderLayout> for FolderLayoutFile {
             files_first: l.files_first,
             row_size: l.row_size,
             grid_size: l.grid_size,
+            grid_fine: l.grid_fine,
             group: l.group,
             then: l.then.to_list(),
             sort_property: l.sort_property,
@@ -100,6 +105,7 @@ impl From<FolderLayoutFile> for FolderLayout {
             files_first: f.files_first,
             row_size: f.row_size,
             grid_size: f.grid_size,
+            grid_fine: f.grid_fine,
             group: f.group,
             sort_property: f.sort_property,
             group_property: f.group_property,
@@ -110,6 +116,9 @@ impl From<FolderLayoutFile> for FolderLayout {
 
 fn default_row() -> u8 {
     1
+}
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 fn default_grid() -> u8 {
     2
@@ -334,7 +343,7 @@ mod tests {
     use super::{FolderLayout, WriteJob, apply_order, default_grid, default_row, write_job, write_jobs};
 
     fn layout(sort: SortKey) -> FolderLayout {
-        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None, photo_group_off: false }
+        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, grid_fine: 0, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None, photo_group_off: false }
     }
 
     #[test]
